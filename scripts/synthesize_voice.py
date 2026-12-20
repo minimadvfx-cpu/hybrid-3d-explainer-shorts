@@ -6,6 +6,7 @@ import math
 import os
 import shutil
 import subprocess
+import sys
 import numpy as np
 import soundfile as sf
 
@@ -135,6 +136,76 @@ def synthesize_chatterbox_beats(
     return float(info.duration), int(info.samplerate), beat_meta
 
 
+MASTER_CHAIN = (
+    "highpass=f=85,"
+    "equalizer=f=160:t=q:w=1.2:g=1.5,"
+    "equalizer=f=3200:t=q:w=1.4:g=3.0,"
+    "treble=g=2.5:f=9000,"
+    "acompressor=threshold=-20dB:ratio=2.8:attack=4:release=50:makeup=2,"
+    "loudnorm=I=-14:TP=-1.5:LRA=5"
+)
+
+
+def to_48k_mono(src: str, dst: str, extra_af: str = "") -> str:
+    """Convert any audio file (wav/mp3/m4a, any rate) to 48 kHz mono WAV with ffmpeg."""
+    cmd = [find_ffmpeg(), "-y", "-i", src]
+    if extra_af:
+        cmd += ["-af", extra_af]
+    cmd += ["-ar", "48000", "-ac", "1", dst]
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return dst
+
+
+def assemble_beat_wavs(
+    beat_files: list[str],
+    out_wav: str,
+    pause_sec: float = 0.04,
+    atempo: float = 1.0,
+    master: bool = True,
+) -> tuple[float, int, list[dict]]:
+    """Join one recorded/generated clip per beat (works on any OS, no MLX) and keep exact beat timings."""
+    sr = 48000
+    tmp_dir = os.path.join(os.path.dirname(os.path.abspath(out_wav)), "_beat_tmp")
+    os.makedirs(tmp_dir, exist_ok=True)
+    waves = []
+    for i, path in enumerate(beat_files):
+        conv = to_48k_mono(path, os.path.join(tmp_dir, f"beat_{i + 1}.wav"))
+        arr, _ = sf.read(conv, dtype="float32")
+        arr = _trim_silence(arr, sr)
+        peak = float(np.max(np.abs(arr))) if arr.size else 0.0
+        if peak > 0.0:
+            arr = arr * (0.85 / peak)
+        waves.append(arr)
+    shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    pause = np.zeros(int(pause_sec * sr), dtype=np.float32)
+    pieces = [np.zeros(int(0.05 * sr), dtype=np.float32)]
+    cursor = len(pieces[0]) / float(sr)
+    beat_meta = []
+    for i, arr in enumerate(waves):
+        start_s = cursor / atempo
+        pieces.append(arr)
+        cursor += len(arr) / float(sr)
+        beat_meta.append({"beat": i + 1, "start_s": round(start_s, 3), "end_s": round(cursor / atempo, 3)})
+        if i < len(waves) - 1:
+            pieces.append(pause)
+            cursor += len(pause) / float(sr)
+    pieces.append(np.zeros(int(0.25 * sr), dtype=np.float32))
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_wav)), exist_ok=True)
+    raw_tmp = out_wav + ".raw.wav"
+    sf.write(raw_tmp, np.concatenate(pieces), samplerate=sr)
+    chain = []
+    if abs(atempo - 1.0) > 1e-3:
+        chain.append(f"atempo={atempo:.3f}")
+    if master:
+        chain.append(MASTER_CHAIN)
+    to_48k_mono(raw_tmp, out_wav, ",".join(chain))
+    os.remove(raw_tmp)
+    info = sf.info(out_wav)
+    return float(info.duration), int(info.samplerate), beat_meta
+
+
 def synthesize_outro_sfx(duration_s: float = 3.533333, sr: int = 48000) -> np.ndarray:
     """Create crisp 48kHz whoosh-in + tactile mouse click + shimmering YouTube bell ding."""
     n = int(round(duration_s * sr))
@@ -233,6 +304,13 @@ def main():
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--ref-audio", default="", help="5-10s dry reference WAV for voice cloning")
     parser.add_argument("--base-wav", default="", help="Skip TTS and mix outro onto existing 48kHz WAV")
+    parser.add_argument(
+        "--beat-wavs",
+        nargs="+",
+        default=[],
+        help="One audio file per beat (any format/rate). Skips MLX TTS but keeps exact cut timings.",
+    )
+    parser.add_argument("--cta-wav", default="", help="Optional recorded CTA line for the outro (any format/rate)")
     parser.add_argument("--atempo", type=float, default=1.18)
     parser.add_argument("--exaggeration", type=float, default=0.80)
     parser.add_argument("--cfg-weight", type=float, default=0.38)
@@ -257,7 +335,17 @@ def main():
     out_with_outro = os.path.join(args.out_dir, f"{name}_voice_with_outro.wav")
     beats_json = os.path.join(args.out_dir, f"{name}_beats.json")
 
-    if not args.base_wav:
+    if args.beat_wavs:
+        if len(args.beat_wavs) != len(beats):
+            raise ValueError(f"--beat-wavs got {len(args.beat_wavs)} files but config has {len(beats)} beats")
+        # Recorded clips: speed-up is opt-in (pass --atempo explicitly); default keeps natural pace.
+        tempo = args.atempo if "--atempo" in sys.argv else 1.0
+        dur, sr, beat_meta = assemble_beat_wavs(args.beat_wavs, base_wav, pause_sec=args.pause_sec, atempo=tempo)
+        if args.cta_wav:
+            to_48k_mono(args.cta_wav, cta_wav, MASTER_CHAIN)
+        else:
+            cta_wav = None
+    elif not args.base_wav:
         if not args.ref_audio or not os.path.exists(args.ref_audio):
             raise FileNotFoundError("--ref-audio (5-10s dry WAV) is required unless passing --base-wav")
         dur, sr, beat_meta = synthesize_chatterbox_beats(
@@ -284,6 +372,8 @@ def main():
                 atempo=min(1.25, args.atempo + 0.04),
             )
     else:
+        if sf.info(base_wav).samplerate != 48000:
+            base_wav = to_48k_mono(base_wav, os.path.join(args.out_dir, f"{name}_voice_48k.wav"))
         info = sf.info(base_wav)
         dur, sr = float(info.duration), int(info.samplerate)
         # Uniform beat split fallback when using external pre-recorded WAV
@@ -295,7 +385,7 @@ def main():
         base_wav,
         out_with_outro,
         sfx_wav,
-        cta_wav=cta_wav if cta_line else None,
+        cta_wav=cta_wav if (cta_line or args.cta_wav) else None,
         outro_frames=args.outro_frames,
         fps=args.fps,
     )

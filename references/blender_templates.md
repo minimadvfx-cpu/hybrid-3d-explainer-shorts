@@ -17,6 +17,22 @@ Reference patterns verified for Blender `5.x` (`BLENDER_EEVEE`, `1080×1920`, `3
   scene.frame_start = 1
   scene.frame_end = main_frames
   ```
+- **CPU-only machines (cloud containers):** swap EEVEE for Cycles through one helper so the same scene works on both:
+  ```python
+  def configure_engine(scene, engine="eevee", samples=16, threads=0):
+      if engine == "cycles":
+          scene.render.engine = "CYCLES"
+          scene.cycles.device = "CPU"
+          scene.cycles.samples = samples          # 16-32 + denoise is clean enough for Shorts
+          scene.cycles.use_adaptive_sampling = True
+          scene.cycles.use_denoising = True
+          scene.cycles.denoiser = "OPENIMAGEDENOISE"
+          scene.cycles.max_bounces = 6
+      else:
+          scene.render.engine = "BLENDER_EEVEE"
+          scene.eevee.taa_render_samples = samples
+  ```
+  `surface_render_method = "BLENDED"` is EEVEE-only and harmless under Cycles, which renders alpha correctly by itself.
 - **Camera Rig:** Set `cam.data.lens = 44.0` and constrain with `TRACK_TO` (`track_axis="TRACK_NEGATIVE_Z"`, `up_axis="UP_Y"`) pointing at an animated `CamTarget` Empty (`-Y` looking toward `+Y`).
   - At `cam.location = (0.0, -4.60, 0.0)`, an upright `9:16` plane at `Y = 0` fills `1080×1920` cleanly at scale `(2.14, 3.80, 1.0)`.
 
