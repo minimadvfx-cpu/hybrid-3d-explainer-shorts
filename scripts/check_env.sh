@@ -33,8 +33,27 @@ fi
 if [[ -n "$PY_BIN" ]]; then
   "$PY_BIN" -c '
 import importlib.util
-for pkg in ("numpy", "soundfile", "mlx", "mlx_audio"):
+notes = {
+    "bpy": "needed only if the blender app is missing (pip install bpy)",
+    "numpy": "REQUIRED for synthesize_voice.py",
+    "soundfile": "REQUIRED for synthesize_voice.py",
+    "mlx": "optional, Apple Silicon voice cloning only",
+    "mlx_audio": "optional, Apple Silicon voice cloning only",
+}
+for pkg, note in notes.items():
     found = importlib.util.find_spec(pkg) is not None
-    print(f"py.{pkg:10s}:", "OK" if found else "NOT INSTALLED (optional unless cloning voice locally via MLX)")
+    print(f"py.{pkg:10s}:", "OK" if found else f"NOT INSTALLED ({note})")
 ' || true
 fi
+
+# GPU check: EEVEE needs a GPU; without one use `--engine cycles` (CPU).
+if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
+  echo "gpu     : $(nvidia-smi -L | head -n 1)"
+elif [[ "$(uname)" == "Darwin" ]]; then
+  echo "gpu     : macOS (Metal) - EEVEE OK"
+elif [[ -e /dev/dri ]]; then
+  echo "gpu     : /dev/dri present - EEVEE may work"
+else
+  echo "gpu     : NONE - render with --engine cycles (CPU)"
+fi
+echo "cpu     : $(getconf _NPROCESSORS_ONLN 2>/dev/null || echo '?') cores"

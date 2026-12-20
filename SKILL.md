@@ -28,6 +28,14 @@ bash "<skill_dir>/scripts/check_env.sh"
 
 If Blender `eevee` rendering or MLX audio fails inside a restricted sandbox with `No Metal device available`, re-run GPU-bound Blender/MLX commands outside the GPU sandbox (with user permission).
 
+### Running in Claude Code cloud (Linux, no GPU)
+
+- **Blender:** use the pip `bpy` module (`python3 -m pip install bpy==5.3.1`) and run scene scripts with `python3 script.py ARGS` instead of `blender --background --python script.py -- ARGS`.
+- **Engine:** pass `--engine cycles` (or set `EXPLAINER_ENGINE=cycles`). Cycles renders on the CPU; EEVEE needs a GPU. Every scene script must call the same `configure_engine()` used in [render_subscribe_outro.py](./scripts/render_subscribe_outro.py).
+- **Long renders:** render in chunks with `--start-frame/--end-frame`; finished frames are skipped on re-run, so a stopped session can resume.
+- **Voice:** MLX voice cloning is Apple-Silicon only. Record or generate one clip per beat elsewhere and pass `--beat-wavs b1 b2 b3 b4 [--cta-wav cta]` (any format/sample rate) to keep exact cut timings.
+- **Hook photo:** there is no `image-generator` subagent here; ask the user for a photo, then normalize it with ffmpeg as in step 4.
+
 ---
 
 ## Step-by-Step Workflow

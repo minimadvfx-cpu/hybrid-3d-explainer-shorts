@@ -9,8 +9,9 @@ import argparse
 import math
 import os
 import sys
+
+import bpy  # must come first: with the pip `bpy` module, bmesh only exists after bpy loads
 import bmesh
-import bpy
 
 
 def clear_scene():
@@ -503,6 +504,25 @@ def elastic_out(t: float) -> float:
     return 1.0 - math.pow(2.0, -9.0 * t) * math.cos(t * 2.6 * math.pi)
 
 
+def configure_engine(scene, engine="eevee", samples=16, threads=0):
+    """Pick the render engine. EEVEE needs a GPU (or software OpenGL); Cycles runs on plain CPUs."""
+    if engine == "cycles":
+        scene.render.engine = "CYCLES"
+        scene.cycles.device = "CPU"
+        scene.cycles.samples = samples
+        scene.cycles.use_adaptive_sampling = True
+        scene.cycles.use_denoising = True
+        scene.cycles.denoiser = "OPENIMAGEDENOISE"
+        scene.cycles.max_bounces = 6
+        if threads > 0:
+            scene.render.threads_mode = "FIXED"
+            scene.render.threads = threads
+    else:
+        scene.render.engine = "BLENDER_EEVEE"
+        scene.eevee.taa_render_samples = samples
+        scene.eevee.use_raytracing = True
+
+
 def ease_in_out(t: float) -> float:
     t = max(0.0, min(1.0, t))
     return t * t * (3.0 - 2.0 * t)
@@ -519,9 +539,7 @@ def build_outro_scene(
 ):
     clear_scene()
     scene = bpy.context.scene
-    scene.render.engine = "BLENDER_EEVEE"
-    scene.eevee.taa_render_samples = 16
-    scene.eevee.use_raytracing = True
+    configure_engine(scene, "eevee", 16)
     scene.render.resolution_x = 1080
     scene.render.resolution_y = 1920
     scene.render.resolution_percentage = 100
@@ -945,7 +963,9 @@ def build_outro_scene(
 
 def main():
     argv = sys.argv
-    argv = argv[argv.index("--") + 1 :] if "--" in argv else []
+    # `blender --python script.py -- ARGS` passes ARGS after "--";
+    # `python script.py ARGS` (pip `bpy` module, no Blender app) passes them directly.
+    argv = argv[argv.index("--") + 1 :] if "--" in argv else argv[1:]
     parser = argparse.ArgumentParser()
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--brand", default="EXPLAINER LAB")
@@ -957,6 +977,15 @@ def main():
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--samples", type=int, default=16)
     parser.add_argument("--preview-only", action="store_true")
+    parser.add_argument(
+        "--engine",
+        choices=("eevee", "cycles"),
+        default=os.environ.get("EXPLAINER_ENGINE", "eevee"),
+        help="eevee (GPU, fast) or cycles (CPU-only machines such as cloud containers)",
+    )
+    parser.add_argument("--threads", type=int, default=0, help="CPU threads for Cycles (0 = all)")
+    parser.add_argument("--start-frame", type=int, default=1, help="Render a frame range in chunks")
+    parser.add_argument("--end-frame", type=int, default=0, help="0 = last frame")
     args = parser.parse_args(argv)
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -970,8 +999,9 @@ def main():
         fps=args.fps,
     )
     scene = bpy.context.scene
-    scene.eevee.taa_render_samples = args.samples
+    configure_engine(scene, args.engine, args.samples, args.threads)
     scene.render.image_settings.file_format = "PNG"
+    print(f"Render engine: {scene.render.engine} | samples={args.samples}")
 
     if args.preview_only:
         preview_frames = [
@@ -989,6 +1019,11 @@ def main():
         frames_dir = os.path.join(args.out_dir, "frames")
         os.makedirs(frames_dir, exist_ok=True)
         scene.render.filepath = os.path.join(frames_dir, "frame_")
+        # Resume-friendly: skip frames already on disk so a stopped cloud session can continue.
+        scene.render.use_overwrite = False
+        scene.frame_start = max(1, args.start_frame)
+        if args.end_frame > 0:
+            scene.frame_end = min(args.total_frames, args.end_frame)
         bpy.ops.render.render(animation=True)
         print(f"Rendered outro sequence into: {frames_dir}")
 
